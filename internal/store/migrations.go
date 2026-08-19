@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -56,22 +57,24 @@ func (d *Database) Migrate(ctx context.Context) error {
 	if _, err := d.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
-	for _, m := range migrations {
-		var count int
-		if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&count); err != nil {
-			return err
-		}
-		if count > 0 {
-			continue
-		}
-		if _, err := d.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version); err != nil {
-			return err
-		}
-		for _, statement := range m.statements {
-			if _, err := d.db.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("migration %d: %w", m.version, err)
+	return d.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, m := range migrations {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&count); err != nil {
+				return err
+			}
+			if count > 0 {
+				continue
+			}
+			for _, statement := range m.statements {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return fmt.Errorf("migration %d: %w", m.version, err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version); err != nil {
+				return err
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
